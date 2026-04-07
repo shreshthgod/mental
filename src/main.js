@@ -30,6 +30,20 @@ window.togglePassword     = togglePassword;
 window.handleGoogleSignIn = handleGoogleSignIn;
 window.handleLogout       = handleLogout;
 window.openCheckinModal   = openCheckinModal;
+
+export function updateSidebarUser(name) {
+    if (!name) return;
+    const nameEls = document.querySelectorAll('[data-user-name], .user-name, .sidebar-name, #user-name, #sidebar-username');
+    nameEls.forEach(el => el.textContent = name);
+    
+    const initials = name.charAt(0).toUpperCase();
+    const avatarEls = document.querySelectorAll('[data-user-avatar], .avatar-initials, #user-avatar');
+    avatarEls.forEach(el => {
+        if (el.tagName !== 'IMG') el.textContent = initials;
+    });
+}
+window.updateSidebarUser = updateSidebarUser;
+
 window.toggleUserMenu     = function(el) {
     const menu   = el.querySelector('.user-menu');
     const isOpen = menu.classList.contains('open');
@@ -208,6 +222,12 @@ document.addEventListener('DOMContentLoaded', () => {
             badge.style.opacity = '1';
             badge.style.transition = 'opacity 0.5s ease';
         }, 200);
+    }
+    
+    // Set sidebar username on initial load
+    const storedName = localStorage.getItem('currentUserName');
+    if (storedName) {
+        updateSidebarUser(storedName);
     }
 
     // ============================

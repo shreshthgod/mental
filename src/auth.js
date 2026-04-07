@@ -40,15 +40,30 @@ export async function hydrateUserState(user) {
 
     console.log('[Auth] onboarding fetch result - data:', onboarding, 'error:', error);
 
+    // 1. Always extract the best available name from the session user right away
+    const baseUserName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
+    let finalUserName = baseUserName;
+
+    if (!error && onboarding) {
+        // If onboarding exists, prefer their chosen full_name
+        finalUserName = onboarding?.full_name || onboarding?.name || onboarding?.display_name || baseUserName;
+        localStorage.setItem('baselineCognitiveLoad', onboarding.baseline_cognitive_load || '50');
+    }
+
+    // 2. Unconditionally update localStorage and the UI so stale hardcoded names are wiped
+    localStorage.setItem('currentUserName', finalUserName);
+    if (typeof window.updateSidebarUser === 'function') {
+        window.updateSidebarUser(finalUserName);
+    }
+
+    // 3. Now handle routing depending on onboarding status
     if (error || !onboarding) {
       console.warn('[Auth] Redirecting to page-onboarding. Cause:', error || 'No onboarding data found');
       showPage('page-onboarding');
       return;
     }
 
-    console.log('[Auth] Onboarding found. Setting localStorage and redirecting to dashboard');
-    localStorage.setItem('currentUserName', onboarding.full_name || '');
-    localStorage.setItem('baselineCognitiveLoad', onboarding.baseline_cognitive_load || '');
+    console.log('[Auth] Onboarding found. Redirecting to dashboard');
     showPage('page-dashboard');
 
   } catch (err) {

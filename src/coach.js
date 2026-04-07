@@ -33,40 +33,86 @@ Guidelines:
 - Reference the user's actual data when relevant.`;
 }
 
+const MODEL_FALLBACK_CHAIN = [
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b', 
+  'gemini-1.0-pro'
+];
+
+const FALLBACK_RESPONSES = [
+  "I'm experiencing high demand right now. Try the Box Breathing protocol in the meantime — 4 counts in, hold 4, out 4. It resets your nervous system in under 2 minutes.",
+  "My AI systems are temporarily overloaded. While you wait, try a 5-minute body scan from the Protocol Library — it's one of the most effective stress reset tools available.",
+  "High traffic on my end right now. Quick tip while I recover: if your stress is above 70, prioritize sleep quality tonight over productivity. Your prefrontal cortex recovers during deep sleep.",
+  "Service temporarily at capacity. Reminder: your check-in data shows patterns — reviewing your Insights page can give you clarity while I'm unavailable."
+];
+
+function getFallbackResponse() {
+  return FALLBACK_RESPONSES[Math.floor(Math.random() * FALLBACK_RESPONSES.length)];
+}
+
+async function retryWithBackoff(fn, maxRetries = 2) {
+  for (let i = 0; i <= maxRetries; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (i === maxRetries) throw err;
+      const delay = 1000 * Math.pow(2, i); // 1s, 2s
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 // ============================
 // Gemini (browser SDK)
 // ============================
 async function callGemini(userMessage) {
     if (!GEMINI_API_KEY) throw new Error('No Gemini key');
-
     const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({
-        model: 'gemini-2.5-flash',
-        systemInstruction: buildSystemPrompt(),
-        generationConfig: { maxOutputTokens: 800 },
-        safetySettings: [
-            { category: 'HARM_CATEGORY_HARASSMENT',        threshold: 'BLOCK_ONLY_HIGH' },
-            { category: 'HARM_CATEGORY_HATE_SPEECH',       threshold: 'BLOCK_ONLY_HIGH' },
-            { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
-            { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
-        ],
-    });
-
+    const systemPrompt = buildSystemPrompt();
     const history = geminiHistory.map(m => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
     }));
 
-    const chat = model.startChat({ history });
-    const result = await chat.sendMessage(userMessage);
-    const reply = result.response.text();
-    if (!reply) throw new Error('empty_response');
+    for (const modelName of MODEL_FALLBACK_CHAIN) {
+        try {
+            const reply = await retryWithBackoff(async () => {
+                const model = genAI.getGenerativeModel({
+                    model: modelName,
+                    systemInstruction: systemPrompt,
+                    generationConfig: { maxOutputTokens: 800 },
+                    safetySettings: [
+                        { category: 'HARM_CATEGORY_HARASSMENT',        threshold: 'BLOCK_ONLY_HIGH' },
+                        { category: 'HARM_CATEGORY_HATE_SPEECH',       threshold: 'BLOCK_ONLY_HIGH' },
+                        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+                        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+                    ],
+                });
+                const chat = model.startChat({ history });
+                const result = await chat.sendMessage(userMessage);
+                return result.response.text();
+            });
 
-    geminiHistory.push({ role: 'user', content: userMessage });
-    geminiHistory.push({ role: 'assistant', content: reply });
-    if (geminiHistory.length > 20) geminiHistory = geminiHistory.slice(-20);
+            if (!reply) throw new Error('empty_response');
 
-    return reply;
+            geminiHistory.push({ role: 'user', content: userMessage });
+            geminiHistory.push({ role: 'assistant', content: reply });
+            if (geminiHistory.length > 20) geminiHistory = geminiHistory.slice(-20);
+
+            return reply;
+
+        } catch (err) {
+            const is503 = err?.status === 503 || err?.message?.includes('503') || err?.message?.includes('UNAVAILABLE') || err?.message?.includes('high demand') || err?.message?.includes('overloaded');
+            if (is503) {
+                console.warn(`[Coach] ${modelName} unavailable, trying next fallback...`);
+                continue;
+            }
+            throw err;
+        }
+    }
+
+    // All models failed with 503
+    return getFallbackResponse();
 }
 
 // ============================
@@ -116,6 +162,17 @@ function mdToHtml(text) {
         .trim();
 }
 
+function showCoachNote(message) {
+    const noteEl = document.getElementById('coach-status-note');
+    if (noteEl) {
+        noteEl.textContent = message;
+        noteEl.style.display = 'block';
+        setTimeout(() => noteEl.style.display = 'none', 5000);
+    } else {
+        console.warn('[Coach Note]:', message);
+    }
+}
+
 // ============================
 // Public API
 // ============================
@@ -132,6 +189,11 @@ export async function sendMessage() {
         showTyping();
         const reply = await callGemini(msg);
         removeTyping();
+        
+        if (FALLBACK_RESPONSES.includes(reply)) {
+            showCoachNote('AI at capacity — showing offline guidance');
+        }
+        
         addMessage(mdToHtml(reply), 'bot');
     } catch (err) {
         removeTyping();
